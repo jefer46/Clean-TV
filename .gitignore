@@ -9,3 +9,6 @@
 .cxx
 local.properties
 /app/build/
+
+# built APKs are delivered directly, not stored in git
+*.apk
