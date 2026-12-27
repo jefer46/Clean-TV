@@ -70,11 +70,26 @@ private fun VaultHome(vm: VaultViewModel = viewModel()) {
     val context = LocalContext.current
     var filter by remember { mutableStateOf<VaultType?>(null) }
     var editing by remember { mutableStateOf<EditTarget?>(null) }
+    var viewingFile by remember { mutableStateOf<com.dataguard.vault.data.VaultItem?>(null) }
 
     // Ask for READ_CONTACTS only when the user taps import; import on grant.
     val contactsPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted -> if (granted) vm.importContacts(context) }
+
+    // System document picker; no storage permission needed (SAF grants per-pick).
+    val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.importFile(context, uri) }
+
+    // One-shot messages from imports (toast-style).
+    val message by vm.lastMessage
+    androidx.compose.runtime.LaunchedEffect(message) {
+        message?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            vm.lastMessage.value = null
+        }
+    }
 
     val requestImport: () -> Unit = {
         val has = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -91,7 +106,9 @@ private fun VaultHome(vm: VaultViewModel = viewModel()) {
         topBar = { TopAppBar(title = { Text("Your Vault") }) },
         floatingActionButton = {
             FloatingActionButton(onClick = {
-                editing = EditTarget(type = filter ?: VaultType.NOTE)
+                // FILE items are created by the picker, not the text editor.
+                val type = filter?.takeIf { it != VaultType.FILE } ?: VaultType.NOTE
+                editing = EditTarget(type = type)
             }) { Icon(Icons.Filled.Add, contentDescription = "Add") }
         },
     ) { pad ->
@@ -100,6 +117,10 @@ private fun VaultHome(vm: VaultViewModel = viewModel()) {
                 selected = filter,
                 onSelect = { filter = it },
                 onImportContacts = requestImport,
+                onAddFile = {
+                    // Offer common photo + document types; "*/*" keeps it open.
+                    filePicker.launch(arrayOf("image/*", "application/pdf", "*/*"))
+                },
             )
             LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -108,7 +129,10 @@ private fun VaultHome(vm: VaultViewModel = viewModel()) {
                 items(shown, key = { it.id }) { item ->
                     VaultRow(
                         item = item,
-                        onClick = { editing = EditTarget.from(item) },
+                        onClick = {
+                            if (item.type == VaultType.FILE) viewingFile = item
+                            else editing = EditTarget.from(item)
+                        },
                         onDelete = { vm.delete(context, item.id) },
                     )
                 }
@@ -123,6 +147,15 @@ private fun VaultHome(vm: VaultViewModel = viewModel()) {
             onSave = { saved -> vm.save(context, saved); editing = null },
         )
     }
+
+    viewingFile?.let { item ->
+        val bytes = remember(item.id) { vm.readFileBytes(context, item) }
+        FileViewerDialog(
+            item = item,
+            bytes = bytes,
+            onDismiss = { viewingFile = null },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -131,6 +164,7 @@ private fun CategoryRow(
     selected: VaultType?,
     onSelect: (VaultType?) -> Unit,
     onImportContacts: () -> Unit,
+    onAddFile: () -> Unit,
 ) {
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         androidx.compose.foundation.layout.Row(
@@ -143,6 +177,9 @@ private fun CategoryRow(
         }
         if (selected == VaultType.CONTACT || selected == null) {
             Button(onClick = onImportContacts) { Text("Import contacts into vault") }
+        }
+        if (selected == VaultType.FILE || selected == null) {
+            Button(onClick = onAddFile) { Text("Add photo or document") }
         }
     }
 }

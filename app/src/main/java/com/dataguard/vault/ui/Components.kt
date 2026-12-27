@@ -43,7 +43,8 @@ fun VaultRow(item: VaultItem, onClick: () -> Unit, onDelete: () -> Unit) {
                     VaultType.PASSWORD -> item.username
                     VaultType.CONTACT -> item.username
                     VaultType.NOTE -> item.body.take(40)
-                    VaultType.FILE -> item.title
+                    VaultType.FILE -> listOf(item.secret, item.username)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
                 }
                 if (subtitle.isNotBlank()) {
                     Text(subtitle, style = MaterialTheme.typography.bodySmall)
