@@ -16,6 +16,26 @@ android {
         versionName = "0.1.0"
     }
 
+    // Release signing. Credentials are read from Gradle properties / env vars so
+    // no keystore path or password is ever committed. Provide them with -P flags
+    // or a local (git-ignored) keystore.properties; without them, release builds
+    // are produced unsigned.
+    val keystorePath = (project.findProperty("RELEASE_STORE_FILE") as String?)
+        ?: System.getenv("DATAGUARD_STORE_FILE")
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = (project.findProperty("RELEASE_STORE_PASSWORD") as String?)
+                    ?: System.getenv("DATAGUARD_STORE_PASSWORD")
+                keyAlias = (project.findProperty("RELEASE_KEY_ALIAS") as String?)
+                    ?: System.getenv("DATAGUARD_KEY_ALIAS")
+                keyPassword = (project.findProperty("RELEASE_KEY_PASSWORD") as String?)
+                    ?: System.getenv("DATAGUARD_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -23,6 +43,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (keystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

@@ -12,3 +12,7 @@ local.properties
 
 # built APKs are delivered directly, not stored in git
 *.apk
+
+# signing keystore must never be committed
+keystore/
+keystore.properties

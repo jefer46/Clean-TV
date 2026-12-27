@@ -156,6 +156,30 @@ private fun VaultHome(vm: VaultViewModel = viewModel()) {
             onDismiss = { viewingFile = null },
         )
     }
+
+    val pendingDelete by vm.pendingDeleteOriginal
+    pendingDelete?.let { pending ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { vm.pendingDeleteOriginal.value = null },
+            title = { Text("Delete the original?") },
+            text = {
+                Text(
+                    "\"${pending.name}\" is now encrypted in your vault. Delete the " +
+                        "original copy from your device so it only exists here?"
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { vm.deleteOriginal(context, pending.uri) }
+                ) { Text("Delete original") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { vm.pendingDeleteOriginal.value = null }
+                ) { Text("Keep it") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

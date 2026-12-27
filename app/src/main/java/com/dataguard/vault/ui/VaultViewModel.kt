@@ -42,6 +42,11 @@ class VaultViewModel : ViewModel() {
     /** Result of a file import, surfaced to the UI as a one-shot message. */
     val lastMessage = mutableStateOf<String?>(null)
 
+    /** After a successful import, the source the UI may offer to delete. */
+    val pendingDeleteOriginal = mutableStateOf<PendingOriginal?>(null)
+
+    data class PendingOriginal(val uri: Uri, val name: String)
+
     /**
      * Encrypts a picked file into its own blob and records a FILE item.
      * For a FILE item: title = display name, secret = mime type,
@@ -63,12 +68,32 @@ class VaultViewModel : ViewModel() {
                 )
                 _items.value = s.load()
                 lastMessage.value = "Added \"${r.file.displayName}\" to the vault"
+                pendingDeleteOriginal.value = PendingOriginal(uri, r.file.displayName)
             }
             is FileImporter.Result.TooLarge ->
                 lastMessage.value = "File too large (${humanSize(r.size)}); limit is 50 MB"
             FileImporter.Result.Failed ->
                 lastMessage.value = "Could not read that file"
         }
+    }
+
+    /**
+     * Best-effort deletion of the original the user just imported, via the
+     * Storage Access Framework. Succeeds only when the source provider allows
+     * delete on the granted uri; otherwise reports so the user deletes manually.
+     */
+    fun deleteOriginal(context: Context, uri: Uri) {
+        val ok = try {
+            android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+        } catch (e: Exception) {
+            false
+        }
+        lastMessage.value = if (ok) {
+            "Original deleted from device"
+        } else {
+            "Couldn't delete the original automatically — please remove it from your gallery/files app"
+        }
+        pendingDeleteOriginal.value = null
     }
 
     /** Decrypts a FILE item's blob into memory for viewing/opening. */
