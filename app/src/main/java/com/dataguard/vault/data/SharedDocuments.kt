@@ -34,7 +34,8 @@ object SharedDocuments {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mime.ifBlank { "application/octet-stream" })
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // A separate task: otherwise opening DataGuard again would show the document, not the lock.
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             context.startActivity(intent)
             true

@@ -6,6 +6,7 @@ import com.dataguard.vault.security.DeviceKey
 import org.json.JSONArray
 import java.io.File
 import java.security.GeneralSecurityException
+import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.KeyGenerator
 
@@ -35,6 +36,12 @@ class VaultSession(context: Context) {
             throw KeyLostException(e)
         } catch (e: AEADBadTagException) {
             throw KeyLostException(e)
+        } catch (e: UnrecoverableKeyException) {
+            // Android 10 reports the invalidated key this way, keeping only the message of the real
+            // exception. Anything else may be temporary, so it must not lead to the reset screen.
+            val invalidated = e.cause is KeyPermanentlyInvalidatedException ||
+                e.message.orEmpty().contains("auth credentials")
+            throw if (invalidated) KeyLostException(e) else e
         } ?: throw KeyLostException()
         return Opened(VaultStore(dir, key))
     }

@@ -57,7 +57,8 @@ object DeviceKey {
 
     /** Wraps under a brand new device key. Only call when no vault depends on the old one. */
     fun wrapWithNewKey(dataKey: SecretKey): ByteArray {
-        store.deleteEntry(ALIAS)
+        // Android 10 refuses to delete an invalidated key, but creating one replaces it anyway.
+        runCatching { store.deleteEntry(ALIAS) }
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, create()) }
         return cipher.iv + cipher.doFinal(dataKey.encoded)
     }

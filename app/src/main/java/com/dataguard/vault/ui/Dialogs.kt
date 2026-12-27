@@ -123,7 +123,7 @@ fun ItemEditor(
                 }
             }
         },
-        confirmButton = { TextButton({ onSave(item) }, enabled = item.title.isNotBlank()) { Text("Simpan") } },
+        confirmButton = { TextButton({ onSave(item) }, enabled = item.title.isNotBlank() && (item.type != VaultType.PASSWORD || item.secret.isNotEmpty())) { Text("Simpan") } },
         dismissButton = { TextButton(onDismiss) { Text("Batal") } },
     )
 }
