@@ -21,7 +21,7 @@ object ContactsImporter {
         resolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             projection, null, null,
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE LOCALIZED ASC"
         )?.use { cursor ->
             val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
             val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)

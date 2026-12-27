@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -12,27 +14,21 @@ android {
         applicationId = "com.dataguard.vault"
         minSdk = 26          // Android 8.0: StrongBox / modern Keystore available
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
-    // Release signing. Credentials are read from Gradle properties / env vars so
-    // no keystore path or password is ever committed. Provide them with -P flags
-    // or a local (git-ignored) keystore.properties; without them, release builds
-    // are produced unsigned.
-    val keystorePath = (project.findProperty("RELEASE_STORE_FILE") as String?)
-        ?: System.getenv("DATAGUARD_STORE_FILE")
-    signingConfigs {
-        if (keystorePath != null) {
-            create("release") {
-                storeFile = file(keystorePath)
-                storePassword = (project.findProperty("RELEASE_STORE_PASSWORD") as String?)
-                    ?: System.getenv("DATAGUARD_STORE_PASSWORD")
-                keyAlias = (project.findProperty("RELEASE_KEY_ALIAS") as String?)
-                    ?: System.getenv("DATAGUARD_KEY_ALIAS")
-                keyPassword = (project.findProperty("RELEASE_KEY_PASSWORD") as String?)
-                    ?: System.getenv("DATAGUARD_KEY_PASSWORD")
-            }
+    // Release signing. Credentials live in keystore.properties, which git ignores.
+    // Without that file, release builds are unsigned.
+    val signing = Properties().apply {
+        rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
+    }
+    if (!signing.isEmpty) {
+        signingConfigs.create("release") {
+            storeFile = rootProject.file(signing.getProperty("RELEASE_STORE_FILE"))
+            storePassword = signing.getProperty("RELEASE_STORE_PASSWORD")
+            keyAlias = signing.getProperty("RELEASE_KEY_ALIAS")
+            keyPassword = signing.getProperty("RELEASE_KEY_PASSWORD")
         }
     }
 
@@ -43,9 +39,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (keystorePath != null) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
@@ -74,13 +68,15 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
-    implementation("androidx.navigation:navigation-compose:2.8.1")
 
     // Biometric prompt (fingerprint / face), backward compatible
     implementation("androidx.biometric:biometric:1.1.0")
+    // biometric pulls in fragment 1.2.5, which crashes on pickers and permission requests.
+    implementation("androidx.fragment:fragment-ktx:1.8.3")
 
     // org.json is bundled with Android, so vault records are serialized with it
     // (no extra serialization plugin needed).
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // the Android one is a stub in unit tests
 }

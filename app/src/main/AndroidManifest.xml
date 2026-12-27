@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!--
       Contacts permission is OPTIONAL and only requested at the moment the user
@@ -7,6 +8,10 @@
       No INTERNET permission: vault data cannot leave the device.
     -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Lets the permission check see every app, including ones that hide their icon. -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
 
     <application
         android:allowBackup="false"

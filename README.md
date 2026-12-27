@@ -1,60 +1,42 @@
 # DataGuard
 
-Aplikasi Android untuk mengamankan data pribadi di ponsel **Anda sendiri** dari
-siapa pun yang mencoba mengaksesnya — orang yang memegang HP, pencuri, atau
-aplikasi lain. Semua data disimpan dalam **brankas terenkripsi** yang hanya bisa
-dibuka dengan biometrik atau kunci layar perangkat.
+Brankas terenkripsi untuk catatan, password, kontak, foto, dan dokumen di ponsel Android Anda
+sendiri. Tidak punya izin internet, jadi aplikasi ini tidak bisa mengirim data ke mana pun.
 
-> Aplikasi ini melindungi data milik pemilik perangkat. Ia tidak memata-matai,
-> tidak mengambil data orang lain, dan **tidak punya izin internet** — data tidak
-> bisa keluar dari perangkat.
+## Fitur
 
-## Yang sudah ada (MVP Tahap 1)
+- Dibuka dengan sidik jari/wajah atau PIN/pola HP, dan terkunci setiap kali aplikasi ditinggalkan.
+- Catatan, password (lihat, salin, pembuat password acak), kontak, foto, dan dokumen sampai 100 MB.
+- Backup terenkripsi dengan kata sandi, yang bisa dipulihkan di HP lain.
+- Pencarian, tempat sampah 30 hari, dan pemeriksa izin aplikasi lain.
 
-- **Kunci biometrik** (sidik jari / wajah) dengan fallback PIN/pola perangkat.
-  Aplikasi terkunci otomatis setiap kali masuk ke background.
-- **Enkripsi AES-256-GCM** dengan kunci di **Android Keystore** (kunci tidak bisa
-  diekspor; tetap aman walau file aplikasi dibongkar).
-- **Blokir screenshot** dan sembunyikan dari layar recent apps (`FLAG_SECURE`).
-- Brankas untuk **catatan, password, dan kontak**.
-- **Impor kontak** ke dalam brankas (izin diminta hanya saat ditekan; sekali baca,
-  tidak ada sinkronisasi latar belakang).
-- Tanpa izin `INTERNET`; cloud backup & device-transfer dimatikan.
+## Cara kerja keamanannya
 
-## Rencana berikutnya
+- Isi brankas dienkripsi AES-256-GCM dengan kunci acak. Kunci itu dibungkus kunci Android Keystore yang
+  hanya bisa dipakai dalam 15 detik setelah pemilik HP lolos sidik jari atau kunci layar.
+- Backup memakai kunci dari kata sandi Anda (PBKDF2-HMAC-SHA256, 600.000 putaran).
+- Data yang rusak ditolak dan tidak pernah ditimpa dengan brankas kosong.
 
-- Tahap 1b: impor **foto & dokumen** ke brankas (blob terenkripsi per file).
-- Tahap 2: **pemindai privasi** (daftar izin berbahaya tiap aplikasi).
-- Tahap 3: **anti-maling** (alarm, kunci & hapus jarak jauh) — butuh server.
+## Batasannya
 
-## Cara menjalankan
+- **Mematikan kunci layar HP menghancurkan kunci brankas.** Uninstall atau kehilangan HP juga
+  menghilangkan isinya. Dalam semua kasus itu, hanya backup yang bisa menolong.
+- Kata sandi backup yang lupa tidak bisa dipulihkan.
+- Siapa pun yang tahu PIN HP Anda bisa membuka brankas.
+- Dokumen selain gambar dibuka lewat aplikasi lain, yang bisa membaca isinya. Salinan sementaranya
+  dihapus saat kembali ke DataGuard atau setelah 5 menit, atau saat DataGuard dibuka lagi kalau
+  Android sempat menutupnya.
+- Aplikasi tidak bisa mengunci aplikasi Kontak atau Galeri bawaan. Yang dilindungi adalah salinan di brankas.
+- Pemeriksa izin menunjukkan akses yang dimiliki aplikasi. Ini bukan antivirus.
 
-Butuh **Android Studio** (Koala / 2024.1 ke atas) dan JDK 17.
+## Membangun
 
-1. Buka folder ini di Android Studio (`File > Open`).
-2. Saat diminta, izinkan pembuatan **Gradle wrapper**, atau jalankan di terminal
-   dari root proyek: `gradle wrapper --gradle-version 8.9`.
-3. SDK Manager: pastikan **Android 14 (API 34)** dan **Build-Tools 34** terpasang.
-4. Sambungkan HP (USB debugging) atau emulator, lalu **Run**.
-5. Agar kunci biometrik aktif, HP harus sudah punya **kunci layar** (PIN/sidik jari).
-
-## Struktur
+Butuh JDK 17 atau 21, Gradle 8.9 atau 8.14, dan Android SDK 34.
 
 ```
-app/src/main/java/com/dataguard/vault/
-  MainActivity.kt            # satu activity; kunci saat background; FLAG_SECURE
-  security/CryptoManager.kt  # enkripsi AES-GCM berbasis Keystore
-  security/BiometricGate.kt  # prompt biometrik / kunci perangkat
-  data/VaultModels.kt        # model item brankas
-  data/VaultStore.kt         # index terenkripsi + blob file
-  data/ContactsImporter.kt   # baca kontak sekali, atas izin pengguna
-  ui/                        # layar Compose
+gradle :app:testDebugUnitTest :app:assembleDebug
+gradle :app:assembleRelease    # ditandatangani bila ada keystore.properties
 ```
 
-## Batas keamanan yang jujur
-
-- Tanpa **root**, Android tidak mengizinkan satu aplikasi "mengunci" aplikasi
-  bawaan (Kontak, Galeri). Pendekatan di sini: simpan **salinan terenkripsi** di
-  dalam brankas. Jangan root HP demi fitur ini — root justru menurunkan keamanan.
-- Kalau master key dihapus (mis. kunci layar dihapus total pada sebagian
-  perangkat), data brankas tidak bisa dipulihkan. Itu memang sifat enkripsi.
+Simpan `keystore/` dan `keystore.properties` di tempat aman. Tanpa keduanya, versi baru tidak bisa
+dipasang sebagai pembaruan.

@@ -1,106 +1,278 @@
 package com.dataguard.vault.ui
 
+import android.app.Application
 import android.content.Context
 import android.net.Uri
-import androidx.compose.runtime.State
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.security.keystore.UserNotAuthenticatedException
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.lifecycle.ViewModel
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dataguard.vault.data.AppScanner
+import com.dataguard.vault.data.Backup
 import com.dataguard.vault.data.ContactsImporter
-import com.dataguard.vault.data.FileImporter
+import com.dataguard.vault.data.KeyLostException
+import com.dataguard.vault.data.MigrationException
+import com.dataguard.vault.data.ScannedApp
+import com.dataguard.vault.data.SharedDocuments
 import com.dataguard.vault.data.VaultItem
+import com.dataguard.vault.data.VaultSession
 import com.dataguard.vault.data.VaultStore
 import com.dataguard.vault.data.VaultType
+import com.dataguard.vault.security.CorruptDataException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+
+enum class Phase { LOCKED, OPENING, OPEN, BROKEN }
+
+/** Something chosen in a system picker. The vault locks meanwhile, so it waits for the unlock. */
+sealed interface Picked {
+    data class Files(val uris: List<Uri>) : Picked
+    data class BackupTarget(val uri: Uri) : Picked
+    data class BackupSource(val uri: Uri) : Picked
+}
+
+data class Imported(val uri: Uri, val name: String, val blob: String)
 
 /**
- * Holds the decrypted item list for the unlocked session. Everything is kept only
- * in memory here; the encrypted source of truth is [VaultStore]. When the app
- * re-locks and the process is backgrounded, this state is dropped.
+ * State of the unlocked session. [lock] drops the key and every decrypted item, so while the app is
+ * locked nothing here holds vault contents.
  */
-class VaultViewModel : ViewModel() {
-
+class VaultViewModel(app: Application) : AndroidViewModel(app) {
+    private val context: Context get() = getApplication()
+    private val session = VaultSession(app)
+    private val prefs = app.getSharedPreferences("state", Context.MODE_PRIVATE)
+    private val queue = Mutex()
     private var store: VaultStore? = null
-    private val _items = mutableStateOf<List<VaultItem>>(emptyList())
 
-    private fun store(context: Context): VaultStore =
-        store ?: VaultStore(context).also { store = it; _items.value = it.load() }
+    var phase by mutableStateOf(Phase.LOCKED); private set
+    var gateMessage by mutableStateOf<String?>(null)
+    var items by mutableStateOf<List<VaultItem>>(emptyList()); private set
+    var busy by mutableStateOf<String?>(null); private set
+    var message by mutableStateOf<String?>(null)
+    var picked by mutableStateOf<Picked?>(null)
+    var originals by mutableStateOf<List<Imported>>(emptyList())
+    var editing by mutableStateOf<VaultItem?>(null)
+    var documentToOpen by mutableStateOf<Pair<File, String>?>(null)
+    var apps by mutableStateOf<List<ScannedApp>?>(null); private set
+    var lastBackup by mutableStateOf(prefs.getLong("lastBackup", 0)); private set
 
-    fun items(context: Context): State<List<VaultItem>> {
-        store(context) // ensures loaded
-        return _items
-    }
+    val changedSinceBackup get() = items.any { it.updatedAt > lastBackup }
 
-    fun save(context: Context, item: VaultItem) {
-        store(context).upsert(item)
-        _items.value = store(context).load()
-    }
-
-    fun delete(context: Context, id: String) {
-        store(context).delete(id)
-        _items.value = store(context).load()
-    }
-
-    /** Result of a file import, surfaced to the UI as a one-shot message. */
-    val lastMessage = mutableStateOf<String?>(null)
-
-    /** After a successful import, the source the UI may offer to delete. */
-    val pendingDeleteOriginal = mutableStateOf<PendingOriginal?>(null)
-
-    data class PendingOriginal(val uri: Uri, val name: String)
-
-    /**
-     * Encrypts a picked file into its own blob and records a FILE item.
-     * For a FILE item: title = display name, secret = mime type,
-     * username = human-readable size, body = encrypted blob name.
-     */
-    fun importFile(context: Context, uri: Uri) {
-        when (val r = FileImporter.read(context, uri)) {
-            is FileImporter.Result.Ok -> {
-                val s = store(context)
-                val blobName = s.writeBlob(r.file.displayName, r.file.bytes)
-                s.upsert(
-                    VaultItem(
-                        type = VaultType.FILE,
-                        title = r.file.displayName,
-                        secret = r.file.mimeType,
-                        username = humanSize(r.file.size),
-                        body = blobName,
-                    )
+    fun unlock(onNotAuthenticated: () -> Unit) {
+        if (phase == Phase.OPENING || phase == Phase.OPEN) return
+        phase = Phase.OPENING
+        gateMessage = null
+        viewModelScope.launch {
+            try {
+                val (opened, loaded) = withContext(Dispatchers.IO) {
+                    val o = session.open()
+                    o to o.store.update { VaultStore.withoutExpiredTrash(it) }
+                }
+                if (phase != Phase.OPENING) return@launch // locked again meanwhile
+                store = opened.store
+                items = loaded
+                editing = opened.store.takeDraft()
+                phase = Phase.OPEN
+                if (opened.unreadableOldFiles > 0) {
+                    message = "${opened.unreadableOldFiles} file dari versi lama tidak bisa dibaca"
+                }
+            } catch (e: UserNotAuthenticatedException) {
+                phase = Phase.LOCKED
+                onNotAuthenticated()
+            } catch (e: KeyLostException) {
+                broken(
+                    "Kunci brankas di HP ini sudah tidak ada, biasanya karena kunci layar pernah " +
+                        "dimatikan. Isi brankas lama tidak bisa dibuka lagi. Buat brankas baru, " +
+                        "lalu pulihkan dari backup."
                 )
-                _items.value = s.load()
-                lastMessage.value = "Added \"${r.file.displayName}\" to the vault"
-                pendingDeleteOriginal.value = PendingOriginal(uri, r.file.displayName)
+            } catch (e: CorruptDataException) {
+                broken("Data brankas rusak dan tidak bisa dibaca. Tidak ada yang ditimpa. Kalau punya backup, buat brankas baru lalu pulihkan.")
+            } catch (e: MigrationException) {
+                broken("Data dari versi lama tidak bisa dibaca. Data lama tidak diubah.")
+            } catch (e: Exception) {
+                phase = Phase.LOCKED
+                gateMessage = "Gagal membuka brankas: ${e.message}"
             }
-            is FileImporter.Result.TooLarge ->
-                lastMessage.value = "File too large (${humanSize(r.size)}); limit is 50 MB"
-            FileImporter.Result.Failed ->
-                lastMessage.value = "Could not read that file"
         }
     }
 
-    /**
-     * Best-effort deletion of the original the user just imported, via the
-     * Storage Access Framework. Succeeds only when the source provider allows
-     * delete on the granted uri; otherwise reports so the user deletes manually.
-     */
-    fun deleteOriginal(context: Context, uri: Uri) {
-        val ok = try {
-            android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+    private fun broken(text: String) {
+        phase = Phase.BROKEN
+        gateMessage = text
+    }
+
+    fun resetBroken() {
+        if (phase != Phase.BROKEN) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { session.reset() }
+            phase = Phase.LOCKED
+            gateMessage = "Brankas baru siap dibuat. Tekan Buka."
+        }
+    }
+
+    fun lock() {
+        if (phase == Phase.BROKEN) return
+        editing?.let { draft -> runCatching { store?.saveDraft(draft) } }
+        store = null
+        items = emptyList()
+        editing = null
+        originals = emptyList()
+        apps = null
+        phase = Phase.LOCKED
+    }
+
+    /** Runs [block] off the main thread, one at a time, and shows its result only if still unlocked. */
+    private fun work(label: String?, block: (VaultStore) -> String?) {
+        val current = store ?: return
+        viewModelScope.launch {
+            queue.withLock {
+                busy = label
+                try {
+                    val text = withContext(Dispatchers.IO) { block(current) }
+                    if (store === current) items = withContext(Dispatchers.IO) { current.load() }
+                    if (text != null) message = text
+                } catch (e: Exception) {
+                    message = "Gagal: ${e.message ?: e.javaClass.simpleName}"
+                } finally {
+                    busy = null
+                }
+            }
+        }
+    }
+
+    fun save(item: VaultItem) = work(null) { s ->
+        val saved = item.copy(updatedAt = System.currentTimeMillis())
+        s.update { list -> list.filterNot { it.id == item.id } + saved }
+        "Tersimpan"
+    }
+
+    fun setTrashed(item: VaultItem, trashed: Boolean) = work(null) { s ->
+        val now = System.currentTimeMillis()
+        s.update { list ->
+            list.map { if (it.id == item.id) it.copy(deletedAt = if (trashed) now else 0, updatedAt = now) else it }
+        }
+        if (trashed) "Dipindahkan ke sampah" else "Dipulihkan"
+    }
+
+    fun deleteForever(ids: Set<String>) = work(null) { s ->
+        s.update { list -> list.filterNot { it.inTrash && it.id in ids } }
+        "Dihapus permanen"
+    }
+
+    fun importContacts() = work("Mengimpor kontak…") { s ->
+        var added = 0
+        val found = ContactsImporter.read(context)
+        s.update { list ->
+            val known = list.filter { it.type == VaultType.CONTACT }.map { it.title to it.username }.toSet()
+            list + found.filter { (it.title to it.username) !in known }.also { added = it.size }
+        }
+        "$added kontak ditambahkan"
+    }
+
+    fun importFiles(uris: List<Uri>) = work("Mengenkripsi file…") { s ->
+        val done = mutableListOf<Imported>()
+        val failed = mutableListOf<String>()
+        for (uri in uris) {
+            var name = "file"
+            try {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0)?.let { n -> name = n } }
+                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val input = context.contentResolver.openInputStream(uri) ?: throw IOException("tidak bisa dibuka")
+                val (blob, size) = input.use { s.writeBlob(it, MAX_FILE) }
+                s.update {
+                    it + VaultItem(
+                        type = VaultType.FILE, title = name, secret = mime, username = humanSize(size), body = blob,
+                    )
+                }
+                done += Imported(uri, name, blob)
+            } catch (e: VaultStore.TooLargeException) {
+                failed += "$name (lebih dari 100 MB)"
+            } catch (e: Exception) {
+                failed += name
+            }
+        }
+        if (store === s) originals = done
+        if (failed.isEmpty()) "${done.size} file masuk brankas" else "Gagal: ${failed.joinToString()}"
+    }
+
+    /** Deletes originals, each only after its vault copy was read back in full. */
+    fun deleteOriginals(list: List<Imported>) = work("Memeriksa salinan…") { s ->
+        val kept = list.filterNot { original ->
+            try {
+                s.openBlob(original.blob).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (input.read(buf) >= 0) Unit
+                }
+                DocumentsContract.deleteDocument(context.contentResolver, original.uri)
+            } catch (e: Exception) {
+                false
+            }
+        }
+        if (kept.isEmpty()) "File asli dihapus"
+        else "Tidak bisa dihapus otomatis, hapus sendiri dari galeri: ${kept.joinToString { it.name }}"
+    }
+
+    suspend fun readFile(item: VaultItem): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            store?.openBlob(item.body)?.use { it.readBytes() }
         } catch (e: Exception) {
-            false
+            null
         }
-        lastMessage.value = if (ok) {
-            "Original deleted from device"
-        } else {
-            "Couldn't delete the original automatically — please remove it from your gallery/files app"
-        }
-        pendingDeleteOriginal.value = null
     }
 
-    /** Decrypts a FILE item's blob into memory for viewing/opening. */
-    fun readFileBytes(context: Context, item: VaultItem): ByteArray? = try {
-        if (item.body.isBlank()) null else store(context).readBlob(item.body)
-    } catch (e: Exception) {
+    fun openDocument(item: VaultItem) = work("Menyiapkan dokumen…") { s ->
+        documentToOpen = SharedDocuments.prepare(context, item.title, s.openBlob(item.body)) to item.secret
         null
+    }
+
+    fun backup(uri: Uri, password: String) = work("Membuat backup, jangan tutup aplikasi…") { s ->
+        val started = System.currentTimeMillis()
+        try {
+            val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("file tidak bisa ditulis")
+            val written = out.buffered().use { Backup.write(s, it, password.toCharArray()) }
+            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("file tidak bisa dibaca")
+            val read = input.buffered().use { Backup.verify(it, password.toCharArray()) }
+            if (read != written) throw IOException("hasil backup tidak cocok")
+            prefs.edit().putLong("lastBackup", started).apply()
+            lastBackup = started
+            "Backup selesai dan sudah diperiksa ($read item)"
+        } catch (e: Exception) {
+            discardBackup(uri)
+            throw e
+        }
+    }
+
+    fun discardBackup(uri: Uri) {
+        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+    }
+
+    fun restore(uri: Uri, password: String) = work("Memulihkan backup, jangan tutup aplikasi…") { s ->
+        try {
+            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("file tidak bisa dibaca")
+            val count = input.buffered().use { Backup.restore(s, it, password.toCharArray()) }
+            "$count item dipulihkan"
+        } catch (e: Backup.NotABackupException) {
+            "Ini bukan file backup DataGuard"
+        } catch (e: CorruptDataException) {
+            "Kata sandi salah atau file backup rusak. Tidak ada yang diubah."
+        }
+    }
+
+    fun scanApps() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { AppScanner.scan(context) }
+            if (phase == Phase.OPEN) apps = result
+        }
     }
 
     private fun humanSize(bytes: Long): String = when {
@@ -109,15 +281,5 @@ class VaultViewModel : ViewModel() {
         else -> "%.1f MB".format(bytes / (1024.0 * 1024))
     }
 
-    fun importContacts(context: Context) {
-        val s = store(context)
-        val existingNumbers = _items.value
-            .filter { it.type.name == "CONTACT" }
-            .map { it.username }
-            .toHashSet()
-        ContactsImporter.read(context)
-            .filter { it.username !in existingNumbers }
-            .forEach { s.upsert(it) }
-        _items.value = s.load()
-    }
+    private companion object { const val MAX_FILE = 100L * 1024 * 1024 }
 }
